@@ -103,6 +103,7 @@
 
     <span style="margin-right:auto"></span>
     <span id="save-indicator" style="opacity: 0;">✓ Saved</span>
+    <button onclick="logout()" id="logout-btn" style="margin-left:auto;display:none;color:var(--muted);font-size:13px;">🚪 Logout</button>
     <button onclick="toggleEdit()" id="edit-btn">Editing...</button>
     <button onclick="saveContent()" id="save-btn" style="">💾 Save</button>
     <button onclick="resetContent()" id="reset-btn" style="">↵ Reset</button>
@@ -5354,9 +5355,15 @@
     document.getElementById('save-btn').style.display=editMode?'':'none';
     document.getElementById('reset-btn').style.display=editMode?'':'none';
   }
+  function sanitizeHTML(html) {
+    html = html.replace(/<script[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
+    html = html.replace(/\son\w+\s*=\s*["']?[^"'\s>]+["']?/gi, '');
+    return html;
+  }
   function saveContent(){
     const html='<!DOCTYPE html>\n'+document.documentElement.outerHTML;
-    const blob=new Blob([html],{type:'text/html'});
+    const sanitized = sanitizeHTML(html);
+    const blob=new Blob([sanitized],{type:'text/html'});
     const url=URL.createObjectURL(blob);
     const a=document.createElement('a');
     a.href=url;a.download='delivery-script.html';a.click();
@@ -5366,7 +5373,7 @@
   }
   function resetContent(){
     if(!confirm('Discard all edits and restore original?'))return;
-    location.reload();
+    logout();
   }
   const sections=document.querySelectorAll('.lesson-section');
   const links=document.querySelectorAll('#sidebar a');
@@ -5394,28 +5401,82 @@
 </div>
 <script>
 (function(){
-  var PASS = 'Canada@@..2026';
+  const PASS_HASH = '4b08a23e827ef108b7b8d82b42a07d7c890aba192d565324132ef2e0c9843ad1';
+  const SESSION_TIMEOUT_MS = 30 * 60 * 1000;
+  const MAX_ATTEMPTS = 5;
+  const LOCKOUT_MS = 5 * 60 * 1000;
+  let failedAttempts = 0;
+  let isLocked = false;
+
+  async function hashPassword(password) {
+    const msgBuffer = new TextEncoder().encode(password);
+    const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
+    const hashArray = Array.from(new Uint8Array(hashBuffer));
+    return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function setAuth() {
+    sessionStorage.setItem('safe_auth', '1');
+    sessionStorage.setItem('auth_time', Date.now().toString());
+    setTimeout(() => { clearAuth(); location.reload(); }, SESSION_TIMEOUT_MS);
+  }
+
+  function isAuthValid() {
+    if (sessionStorage.getItem('safe_auth') !== '1') return false;
+    const authTime = parseInt(sessionStorage.getItem('auth_time') || '0');
+    if (Date.now() - authTime > SESSION_TIMEOUT_MS) { clearAuth(); return false; }
+    return true;
+  }
+
+  function clearAuth() {
+    sessionStorage.removeItem('safe_auth');
+    sessionStorage.removeItem('auth_time');
+  }
+
   var gate = document.getElementById('pw-gate');
-  if(sessionStorage.getItem('safe_auth') === '1'){ gate.style.display='none'; return; }
+  if(isAuthValid()){ gate.style.display='none'; showLogoutButton(); return; }
   gate.style.display='flex';
   document.getElementById('pw-input').focus();
-  window.checkPw = function(){
+
+  window.checkPw = async function(){
+    if (isLocked) { document.getElementById('pw-error').textContent = 'Too many attempts. Try again in 5 minutes.'; return; }
     var v = document.getElementById('pw-input').value;
-    if(v === PASS){
-      sessionStorage.setItem('safe_auth','1');
-      gate.style.opacity='0';
-      gate.style.transition='opacity 0.3s';
-      setTimeout(function(){ gate.style.display='none'; }, 300);
-    } else {
-      var err = document.getElementById('pw-error');
-      err.textContent = 'Incorrect password. Try again.';
-      var inp = document.getElementById('pw-input');
-      inp.value='';
-      inp.style.borderColor='#f87171';
-      setTimeout(function(){ inp.style.borderColor='#3a4a5c'; err.textContent=''; }, 2000);
-      inp.focus();
+    if (!v) return;
+    try {
+      const inputHash = await hashPassword(v);
+      if(inputHash === PASS_HASH){
+        failedAttempts = 0;
+        setAuth();
+        gate.style.opacity='0';
+        gate.style.transition='opacity 0.3s';
+        setTimeout(function(){ gate.style.display='none'; showLogoutButton(); }, 300);
+      } else {
+        failedAttempts++;
+        if (failedAttempts >= MAX_ATTEMPTS) {
+          isLocked = true;
+          var err = document.getElementById('pw-error');
+          err.textContent = 'Too many failed attempts. Access locked for 5 minutes.';
+          document.getElementById('pw-input').disabled = true;
+          setTimeout(() => { isLocked = false; failedAttempts = 0; document.getElementById('pw-input').disabled = false; document.getElementById('pw-input').value = ''; document.getElementById('pw-error').textContent = ''; document.getElementById('pw-input').focus(); }, LOCKOUT_MS);
+        } else {
+          var remaining = MAX_ATTEMPTS - failedAttempts;
+          var err = document.getElementById('pw-error');
+          err.textContent = 'Incorrect password. ' + remaining + ' attempts remaining.';
+          var inp = document.getElementById('pw-input');
+          inp.value='';
+          inp.style.borderColor='#f87171';
+          setTimeout(function(){ inp.style.borderColor='#3a4a5c'; }, 2000);
+          inp.focus();
+        }
+      }
+    } catch(e) {
+      console.error('Error hashing password:', e);
+      document.getElementById('pw-error').textContent = 'Error verifying password. Try again.';
     }
   };
+
+  window.logout = function() { clearAuth(); location.reload(); };
+  function showLogoutButton() { var logoutBtn = document.getElementById('logout-btn'); if (logoutBtn) logoutBtn.style.display = 'block'; }
 })();
 </script>
 <!-- END PASSWORD GATE -->
